@@ -20,6 +20,7 @@ jobs:
           - true
           - false
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - name: Install Cosign
         if: ${{ matrix.cosign }}
