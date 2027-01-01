@@ -1,6 +1,33 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:best-practices",
+    ":semanticCommitTypeAll(chore)",
+    "schedule:weekly"
+  ],
+  "timezone": "Etc/UTC",
+  "minimumReleaseAge": "3 days",
+  "packageRules": [
+    {
+      "description": "Group non-major GitHub Actions updates into one PR",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "github-actions (non-major)"
+    },
+    {
+      "description": "Group non-major dev tool updates from .tool-versions into one PR",
+      "matchManagers": ["asdf"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "dev tools (non-major)"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Update the bats version installed via npm in workflows",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["npm install (?<depName>bats)@(?<currentValue>[0-9.]+)"],
+      "datasourceTemplate": "npm"
+    }
   ]
 }
