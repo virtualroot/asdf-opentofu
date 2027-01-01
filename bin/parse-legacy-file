@@ -7,38 +7,162 @@ set -Eeuo pipefail
 
 [[ -n ${DEBUG-} ]] && set -x
 
+plugin_dir="$(dirname "$(dirname "${BASH_SOURCE[0]}")")"
+
+# shellcheck source=./lib/utils.bash
+. "${plugin_dir}/lib/utils.bash"
+
 # override is exposed for testing purposes.
 THIS_PLUGIN="${ASDF_OPENTOFU_THIS_PLUGIN:-"$(basename "$(dirname "$(dirname "$0")")")"}"
 SUPPORTED_PLUGINS=(opentofu)
 
-is_strict_equality_version_constraint() {
-	local -r version_constraint="$1"
-	grep --quiet -E '^=?[[:digit:]]+\.[[:digit:]]+.[[:digit:]]+' <<<"${version_constraint}"
+warn() {
+	echo "asdf-${TOOL_NAME}: $*" >&2
+}
+
+# Parses a single version constraint such as ">= 1.8", "~> 1.7.0" or "1.6.2".
+# On success sets PARSED_OP, PARSED_VERSION (always X.Y.Z[-pre]),
+# PARSED_MAJOR, PARSED_MINOR and PARSED_SEGMENTS (number of segments given).
+parse_constraint() {
+	local -r re='^(=|!=|>=|<=|>|<|~>)?v?([0-9]+)(\.([0-9]+))?(\.([0-9]+))?(-[0-9A-Za-z.]+)?$'
+
+	[[ $1 =~ $re ]] || return 1
+
+	PARSED_OP="${BASH_REMATCH[1]:-=}"
+	PARSED_MAJOR="${BASH_REMATCH[2]}"
+	PARSED_MINOR="${BASH_REMATCH[4]:-0}"
+	PARSED_SEGMENTS=1
+	if [[ -n ${BASH_REMATCH[5]} ]]; then
+		PARSED_SEGMENTS=3
+	elif [[ -n ${BASH_REMATCH[3]} ]]; then
+		PARSED_SEGMENTS=2
+	fi
+	PARSED_VERSION="${PARSED_MAJOR}.${PARSED_MINOR}.${BASH_REMATCH[6]:-0}${BASH_REMATCH[7]}"
+}
+
+# Compares two X.Y.Z[-pre] versions and sets COMPARE_RESULT to -1, 0 or 1.
+# A release ranks above any of its prereleases.
+version_compare() {
+	local -r a="$1" b="$2"
+	local a_pre="" b_pre="" i
+	local -a a_parts b_parts
+
+	IFS=. read -r -a a_parts <<<"${a%%-*}"
+	IFS=. read -r -a b_parts <<<"${b%%-*}"
+	if [[ $a == *-* ]]; then a_pre="${a#*-}"; fi
+	if [[ $b == *-* ]]; then b_pre="${b#*-}"; fi
+
+	for i in 0 1 2; do
+		if ((10#${a_parts[i]:-0} > 10#${b_parts[i]:-0})); then
+			COMPARE_RESULT=1
+			return 0
+		elif ((10#${a_parts[i]:-0} < 10#${b_parts[i]:-0})); then
+			COMPARE_RESULT=-1
+			return 0
+		fi
+	done
+
+	if [[ $a_pre == "$b_pre" ]]; then
+		COMPARE_RESULT=0
+	elif [[ -z $a_pre ]]; then
+		COMPARE_RESULT=1
+	elif [[ -z $b_pre ]]; then
+		COMPARE_RESULT=-1
+	elif [[ $a_pre > $b_pre ]]; then
+		COMPARE_RESULT=1
+	else
+		COMPARE_RESULT=-1
+	fi
+}
+
+# Returns 0 when the version satisfies every given constraint.
+satisfies() {
+	local -r version="$1"
+	shift
+	local constraint upper
+
+	for constraint in "$@"; do
+		parse_constraint "${constraint}"
+		version_compare "${version}" "${PARSED_VERSION}"
+
+		case "${PARSED_OP}" in
+		"=") ((COMPARE_RESULT == 0)) || return 1 ;;
+		"!=") ((COMPARE_RESULT != 0)) || return 1 ;;
+		">") ((COMPARE_RESULT == 1)) || return 1 ;;
+		">=") ((COMPARE_RESULT != -1)) || return 1 ;;
+		"<") ((COMPARE_RESULT == -1)) || return 1 ;;
+		"<=") ((COMPARE_RESULT != 1)) || return 1 ;;
+		"~>")
+			((COMPARE_RESULT != -1)) || return 1
+			# "~> X" and "~> X.Y" allow minor/patch bumps, "~> X.Y.Z" only patch bumps.
+			if ((PARSED_SEGMENTS == 3)); then
+				upper="${PARSED_MAJOR}.$((10#${PARSED_MINOR} + 1)).0"
+			else
+				upper="$((10#${PARSED_MAJOR} + 1)).0.0"
+			fi
+			version_compare "${version}" "${upper}"
+			((COMPARE_RESULT == -1)) || return 1
+			;;
+		esac
+	done
 }
 
 read_version_from_main_tofu() {
 	local -r version_file="$1"
-	local -r required_version_constraint="$(grep --no-filename \
-		--recursive \
-		--fixed-strings \
-		required_version \
-		"${version_file}" |
-		sed -E 's/[[:space:]]*required_version[[:space:]]*=//' |
-		tr -d '" ')"
+	local -r file_name="${ASDF_OPENTOFU_VERSION_FILE:-main.tofu}"
+	local required_version_constraint
+	required_version_constraint="$(
+		{ grep --no-filename --fixed-strings required_version "${version_file}" || true; } |
+			head -n1 |
+			sed -E 's/[[:space:]]*required_version[[:space:]]*=//' |
+			tr -d '" \t\r'
+	)"
 
 	[[ -z ${required_version_constraint} ]] && return 0
 
-	if is_strict_equality_version_constraint "${required_version_constraint}"; then
-		tr -d '=' <<<"${required_version_constraint}"
-	else
-		cat >&2 <<EOF
-FATAL: Found legacy version file '${ASDF_OPENTOFU_VERSION_FILE:-main.tofu}' with unsupported required
-version constraint expression: '${required_version_constraint}'. This
-plugin only supports strict equality.
+	local -a constraints
+	local constraint
+	IFS=, read -r -a constraints <<<"${required_version_constraint}"
+	for constraint in "${constraints[@]}"; do
+		if ! parse_constraint "${constraint}"; then
+			warn "could not resolve required_version '${required_version_constraint}' from '${file_name}': unsupported constraint '${constraint}'"
+			return 0
+		fi
+	done
 
-EOF
-		exit 1
+	# Fast path: an exact version needs no lookup of available releases.
+	if ((${#constraints[@]} == 1)) && [[ ${PARSED_OP} == "=" ]] && ((PARSED_SEGMENTS == 3)); then
+		echo "${PARSED_VERSION}"
+		return 0
 	fi
+
+	local available_versions
+	if [[ -n ${ASDF_OPENTOFU_AVAILABLE_VERSIONS-} ]]; then
+		available_versions="${ASDF_OPENTOFU_AVAILABLE_VERSIONS}"
+	elif ! available_versions="$(list_all_versions)"; then
+		warn "could not resolve required_version '${required_version_constraint}' from '${file_name}': failed to list available versions"
+		return 0
+	fi
+
+	# Pick the newest stable release that satisfies all constraints.
+	local candidate best=""
+	while IFS= read -r candidate; do
+		[[ ${candidate} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+		satisfies "${candidate}" "${constraints[@]}" || continue
+		if [[ -z ${best} ]]; then
+			best="${candidate}"
+		else
+			version_compare "${candidate}" "${best}"
+			if ((COMPARE_RESULT == 1)); then best="${candidate}"; fi
+		fi
+	done < <(tr -s ' \t' '\n' <<<"${available_versions}")
+
+	if [[ -z ${best} ]]; then
+		warn "could not resolve required_version '${required_version_constraint}' from '${file_name}': no matching release found"
+		return 0
+	fi
+
+	echo "${best}"
 }
 
 get_legacy_version() {
