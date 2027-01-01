@@ -52,6 +52,8 @@ install & manage versions.
 * `ASDF_OPENTOFU_SKIP_VERIFY`: skip verifying checksums and signatures (default: `false`)
 * `ASDF_OPENTOFU_VERSION_FILE`: Which .tofu-file to examine for version constraints when using the `legacy_version_file` option in `~/.asdfrc`. (default: `main.tofu`)
 
+`required_version` in that file may be an exact version (`"1.8.0"`, `"= 1.8.0"`) or a constraint using `=`, `!=`, `>`, `>=`, `<`, `<=`, `~>` and comma-separated combinations (e.g. `">= 1.6.0, < 1.9.0"`). Constraints are resolved to the newest stable OpenTofu release that satisfies them. If a constraint can't be resolved, a warning is printed and no version is returned.
+
 # Contributing
 
 Contributions of any kind are welcome! See the [contributing guide](contributing.md).
