@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/virtualroot/asdf-opentofu/compare/v1.2.1...v1.2.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **parse-legacy-file:** resolve required_version constraints ([#99](https://github.com/virtualroot/asdf-opentofu/issues/99)) ([5919705](https://github.com/virtualroot/asdf-opentofu/commit/5919705c32037b3a2b2a0a67d4868e13eb2eb2d5))
+
 ## [1.2.1](https://github.com/virtualroot/asdf-opentofu/compare/v1.2.0...v1.2.1) (2026-09-27)
 
 
